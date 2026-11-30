@@ -26,9 +26,21 @@ module TransactionHelpers
     Puppet[:classfile] = File.join(dir, 'classes.txt')
   end
 
+  # Each apply stands for a separate agent run, and a real agent starts every run
+  # in a fresh process. Resource API 2.x keeps a per-type cache of provider state
+  # for the life of the process, so clear it to keep one apply from seeing the
+  # state the previous one left behind. (Resource API 1.x has no such cache.)
+  def start_fresh_run
+    %i[agent_package create_host].each do |name|
+      type = Puppet::Type.type(name)
+      type.rsapi_provider_get_cache.clear if type.respond_to?(:rsapi_provider_get_cache)
+    end
+  end
+
   # Applies a catalog built from the given resources and returns the report.
   # @param resources [Array<Puppet::Type>]
   def apply_resources(*resources, noop: false)
+    start_fresh_run
     Puppet[:noop] = noop
     catalog = Puppet::Resource::Catalog.new
     resources.each { |resource| catalog.add_resource(resource) }
@@ -38,6 +50,7 @@ module TransactionHelpers
   # Applies an already compiled (rspec-puppet) catalogue as a real transaction.
   # A fresh RAL catalogue is built every time, like a new agent run.
   def apply_catalogue(catalogue, noop: false)
+    start_fresh_run
     Puppet[:noop] = noop
     ral = catalogue.to_ral
     # Puppet ignores `noop` for catalogues that are not a host configuration, so be explicit.
