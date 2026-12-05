@@ -12,7 +12,7 @@ require_relative '../support/fake_agent_host'
 # by the module itself (see FakeAgentHost).
 describe 'checkmk', type: :class, transaction: true do
   let(:hostname) { 'web-01.example.com' }
-  let(:facts) { { 'os' => { 'family' => 'Debian' }, 'fqdn' => hostname } }
+  let(:facts) { { 'os' => { 'family' => 'Debian' } } }
   let(:params) do
     {
       'mode' => 'agent',

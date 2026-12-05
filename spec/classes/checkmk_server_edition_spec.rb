@@ -7,7 +7,6 @@ describe 'checkmk' do
   let(:facts) do
     {
       os: { family: 'Debian', name: 'Ubuntu', distro: { codename: 'noble' }, release: { major: '24.04', full: '24.04' } },
-      fqdn: 'monitoring-01.example.com',
       networking: { fqdn: 'monitoring-01.example.com', hostname: 'monitoring-01' },
     }
   end

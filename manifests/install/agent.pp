@@ -43,7 +43,7 @@ class checkmk::install::agent {
         folder       => $checkmk::agent_folder,
         require      => Package['check-mk-agent'],
       }
-      Package['check-mk-agent'] -> Create_host[$facts['fqdn']]
+      Package['check-mk-agent'] -> Create_host[$checkmk::hostname]
 
       $registration_server = checkmk::registration_server(
         "${checkmk::agent_download_protocol}://${checkmk::agent_download_host}",
@@ -52,7 +52,7 @@ class checkmk::install::agent {
 
       exec { 'register checkmk agent':
         command => "/usr/bin/cmk-agent-ctl register --hostname ${checkmk::hostname} --server ${registration_server} --site ${checkmk::site_name} --user automation --password ${checkmk::automation_user_password} --trust-cert",
-        require => [Package['check-mk-agent'], Exec['upgrade checkmk agent'], Create_host[$facts['fqdn']]],
+        require => [Package['check-mk-agent'], Exec['upgrade checkmk agent'], Create_host[$checkmk::hostname]],
         onlyif  => "/usr/bin/cmk-agent-ctl status --json | grep -q '\"connections\":\\[\\]'",
       }
     }
