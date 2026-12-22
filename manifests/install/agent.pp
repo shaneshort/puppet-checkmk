@@ -50,10 +50,26 @@ class checkmk::install::agent {
         $checkmk::site_name,
       )
 
+      # Register when the agent has no connections, or when the server rejects this site's connection because its
+      # client certificate came from another CA (agents registered before Checkmk 2.5 hold a certificate from
+      # "Site '<site>' local CA"; 2.5 expects "Site '<site>' agent signing CA"). Any other remote error, such as the
+      # server being unreachable, must not re-register, or every run during an outage would try again.
+      #
+      # `status --json` prints one compact line (joined into one anyway, in case it is ever pretty-printed); grep -o
+      # pulls out, in order, an empty connection list, each connection's site_id and the wrong-CA error. Joined on
+      # one line again, the error belongs to this site's connection when it directly follows this site's site_id. This works on compact and pretty-printed JSON and
+      # needs only grep and tr. `register` replaces an existing connection to the same site (the registry keeps
+      # one connection per site id), so no delete is needed first.
+      $no_connections = '"connections":[[:space:]]*\[[[:space:]]*\]'
+      $any_site_id = '"site_id":[[:space:]]*"[^"]*"'
+      $wrong_ca = 'Client certificate was not issued by the expected CA'
+
       exec { 'register checkmk agent':
-        command => "/usr/bin/cmk-agent-ctl register --hostname ${checkmk::hostname} --server ${registration_server} --site ${checkmk::site_name} --user automation --password ${checkmk::automation_user_password} --trust-cert",
-        require => [Package['check-mk-agent'], Exec['upgrade checkmk agent'], Create_host[$facts['fqdn']]],
-        onlyif  => "/usr/bin/cmk-agent-ctl status --json | grep -q '\"connections\":\\[\\]'",
+        command  => "/usr/bin/cmk-agent-ctl register --hostname ${checkmk::hostname} --server ${registration_server} --site ${checkmk::site_name} --user automation --password ${checkmk::automation_user_password} --trust-cert",
+        provider => 'shell',
+        path     => ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'],
+        require  => [Package['check-mk-agent'], Exec['upgrade checkmk agent'], Create_host[$facts['fqdn']]],
+        onlyif   => "cmk-agent-ctl status --json | tr '\\n' ' ' | grep -oE '${no_connections}|${any_site_id}|${wrong_ca}' | tr '\\n' ' ' | grep -qE '${no_connections}|/${checkmk::site_name}\" ${wrong_ca}'",
       }
     }
     default: {

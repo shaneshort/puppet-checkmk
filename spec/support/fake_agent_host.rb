@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
 require 'puppet/provider/package'
+require 'json'
+require 'open3'
+require 'tmpdir'
 
 # A simulated Debian agent host plus Checkmk server, used to exercise the whole
 # agent lifecycle (download -> install -> register) through real Puppet
@@ -21,12 +24,26 @@ class FakeAgentHost
   attr_accessor :server_version
   # Make the apt-get install exec fail (simulates a broken/interrupted install).
   attr_accessor :fail_install
-  attr_reader :package_version, :registered, :hosts, :commands, :downloads, :installs
+  # The CA the server signs agent certificates with and expects them from (a test input: Checkmk 2.5 moved from
+  # "Site '<site>' local CA" to "Site '<site>' agent signing CA").
+  attr_accessor :server_ca
+  # Whether the agent can reach the server's agent receiver (a test input: an outage).
+  attr_accessor :server_reachable
+  # The issuer of the agent's client certificate, nil when not registered. Only `cmk-agent-ctl register` sets it.
+  attr_reader :cert_issuer
+  attr_reader :package_version, :hosts, :commands, :downloads, :installs, :registrations
 
-  def initialize(server_version:)
+  SITE_ID = 'cmk.example.com/mysite'
+  OLD_CA = "Site 'mysite' local CA"
+  NEW_CA = "Site 'mysite' agent signing CA"
+
+  def initialize(server_version:, server_ca: NEW_CA)
     @server_version = server_version
+    @server_ca = server_ca
+    @server_reachable = true
     @package_version = nil
-    @registered = false
+    @cert_issuer = nil
+    @registrations = 0
     @fail_install = false
     @hosts = []
     @commands = []
@@ -36,6 +53,36 @@ class FakeAgentHost
 
   def installed?
     !@package_version.nil?
+  end
+
+  def registered
+    !@cert_issuer.nil?
+  end
+
+  # What `cmk-agent-ctl status --json` prints for the current state: one compact line, like the real agent
+  # (serde_json::to_string). The field layout matches a real 2.5.0p24 agent.
+  def status_json
+    connections = []
+    if registered
+      connections << {
+        'site_id' => SITE_ID,
+        'receiver_port' => 8000,
+        'uuid' => '00000000-0000-0000-0000-000000000000',
+        'local' => { 'connection_mode' => 'pull-agent', 'cert_info' => { 'issuer' => @cert_issuer, 'from' => 'x', 'to' => 'y' } },
+        'remote' => remote_status,
+      }
+    end
+    JSON.generate('version' => agent_ctl_version, 'agent_socket_operational' => true, 'ip_allowlist' => [], 'allow_legacy_pull' => false,
+                  'connections' => connections)
+  end
+
+  def remote_status
+    return { 'error' => 'error sending request for url (https://cmk.example.com:8000/mysite/agent-receiver/registration_status_v2/x)' } unless @server_reachable
+    if @cert_issuer != @server_ca
+      return { 'error' => %(Request failed with code 400 Bad Request: Client certificate was not issued by the expected CA (issuer: "#{@cert_issuer}", expected: "#{@server_ca}")) }
+    end
+
+    { 'hostname' => 'web-01.example.com', 'status' => nil, 'connection_mode' => 'pull-agent', 'message' => nil, 'type' => 'discoverable' }
   end
 
   # `cmk-agent-ctl --version` reports the upstream version without the package revision.
@@ -91,9 +138,14 @@ class FakeAgentHost
       # the `unless` guard: exit 0 (=> skip) when the downloaded package is already installed
       output('', (deb_version(DEB_PATH) == @package_version) ? 0 : 1)
     when %r{cmk-agent-ctl status}
-      output('', @registered ? 1 : 0) # onlyif: exit 0 when no connections are registered
+      # the register onlyif: run the manifest's real guard in /bin/sh against this host's status output
+      run_guard(text)
     when %r{cmk-agent-ctl register}
-      @registered = true
+      # like the real agent: fails when the server is unreachable, otherwise replaces this site's connection
+      return output('error sending request', 1) unless @server_reachable
+
+      @registrations += 1
+      @cert_issuer = @server_ca
       output('', 0)
     else
       raise "FakeAgentHost: unexpected command #{text.inspect}"
@@ -105,6 +157,19 @@ class FakeAgentHost
     return command.to_s unless command.is_a?(Array)
 
     (command[0, 2] == ['/bin/sh', '-c']) ? command[2].to_s : command.join(' ')
+  end
+
+  # Runs a shell script that calls `cmk-agent-ctl status --json`, with a stub that prints #status_json.
+  def run_guard(script)
+    Dir.mktmpdir('checkmk-fake-ctl') do |bin|
+      json = File.join(bin, 'status.json')
+      File.write(json, "#{status_json}\n")
+      stub = File.join(bin, 'cmk-agent-ctl')
+      File.write(stub, %(#!/bin/sh\n[ "$*" = "status --json" ] || exit 2\ncat '#{json}'\n))
+      File.chmod(0o755, stub)
+      out, status = Open3.capture2e({ 'PATH' => "#{bin}:/usr/bin:/bin" }, '/bin/sh', '-c', script)
+      output(out, status.exitstatus)
+    end
   end
 
   def output(text, status)
