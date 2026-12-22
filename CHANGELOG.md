@@ -4,6 +4,17 @@
 
 **Bugfixes**
 
+- Agents registered before Checkmk 2.5 are now registered again. Their client certificate was issued by
+  "Site '<site>' local CA", but 2.5 expects "Site '<site>' agent signing CA" and rejects it in the agent's remote
+  status (`Client certificate was not issued by the expected CA`); pull checks keep working, so this was easy to
+  miss. `Exec['register checkmk agent']` only ran when `cmk-agent-ctl status --json` listed no connections, so
+  Puppet never fixed these hosts. It now also runs when the connection to the configured site reports that error.
+  Any other remote error (for example the server being unreachable) and a healthy connection still do not
+  re-register, and a wrong-CA error on a connection to another site is ignored. `cmk-agent-ctl register` replaces
+  the existing connection to the same site (the agent's registry holds one connection per site id), so the old
+  connection does not have to be deleted first. The exec now uses the `shell` provider with an explicit `path`
+  (its guard is a pipeline), and the guard only needs `grep` and `tr`.
+
 - Server mode now installs Checkmk 2.5 and later. Checkmk 2.5 renamed the free edition package from `check-mk-raw` to
   `check-mk-community`, so the hardcoded `check-mk-raw-<version>` download URL returned 404. `checkmk::install::server`
   now uses `raw` only for versions older than 2.5 and `community` for everything else (2.5 and later), in the download URL, the package name and the
